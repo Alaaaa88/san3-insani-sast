@@ -1,0 +1,60 @@
+{
+  "engine": "San3 Insani SAST",
+  "vulnerabilities": [
+    {
+      "file": ".\san3_insani_sast.cpp",
+      "line": 7,
+      "pattern": "system"
+    },
+    {
+      "file": ".\san3_insani_sast.cpp",
+      "line": 9,
+      "pattern": "system"
+    },
+    {
+      "file": ".\san3_insani_sast.cpp",
+      "line": 27,
+      "pattern": "strcpy"
+    },
+    {
+      "file": ".\san3_insani_sast.cpp",
+      "line": 27,
+      "pattern": "strcat"
+    },
+    {
+      "file": ".\san3_insani_sast.cpp",
+      "line": 27,
+      "pattern": "sprintf"
+    },
+    {
+      "file": ".\san3_insani_sast.cpp",
+      "line": 27,
+      "pattern": "gets"
+    },
+    {
+      "file": ".\san3_insani_sast.cpp",
+      "line": 28,
+      "pattern": "memcpy"
+    },
+    {
+      "file": ".\san3_insani_sast.cpp",
+      "line": 28,
+      "pattern": "system"
+    },
+    {
+      "file": ".\san3_insani_sast.cpp",
+      "line": 28,
+      "pattern": "popen"
+    },
+    {
+      "file": ".\san3_insani_sast.cpp",
+      "line": 28,
+      "pattern": "scanf"
+    },
+    {
+      "file": ".\test.cpp",
+      "line": 6,
+      "pattern": "strcpy"
+    }
+  ]
+}
