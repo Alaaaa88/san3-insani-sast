@@ -1,0 +1,22 @@
+name: CI
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+    branches: ["main"]
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build (warnings as errors)
+        run: g++ -std=c++17 -O2 -Wall -Wextra -Werror san3_insani_sast.cpp -o san3_sast
+
+      - name: Run tests
+        run: bash tests/run_tests.sh ./san3_sast
+
+      - name: Self-scan (repo must stay clean)
+        run: ./san3_sast . --exclude samples

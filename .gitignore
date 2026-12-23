@@ -1,0 +1,16 @@
+# Build output
+san3_sast
+san3_sast.exe
+*.o
+*.obj
+build/
+
+# Generated reports
+security_audit_report.json
+security_audit_report.html
+*.sarif
+
+# Editor / OS
+.vscode/
+.idea/
+.DS_Store
