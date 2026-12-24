@@ -49,4 +49,27 @@ void ReadToken() {
     scanf("%s", buffer);  // no field width
 }
 
+void StackBuffer(std::size_t length) {
+    char* buffer = static_cast<char*>(alloca(length));  // unbounded stack allocation
+    buffer[0] = '\0';
+}
+
+int SessionToken() {
+    srand(42);  // predictable seed
+    return rand();  // predictable value used as a token
+}
+
+char* TempName() {
+    static char name[64];
+    return mktemp(name);  // name only; race before open
+}
+
+char* OtherTempName(char* name) {
+    return tmpnam(name);  // name only; race before open
+}
+
+void PrintUserText(const char* input) {
+    printf(input);  // input is the format string
+}
+
 }  // namespace vulnerable_examples

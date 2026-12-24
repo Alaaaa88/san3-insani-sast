@@ -14,7 +14,9 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <map>
 #include <regex>
+#include <set>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -23,7 +25,7 @@ namespace fs = std::filesystem;
 
 namespace {
 
-constexpr const char* kVersion = "1.1.0";
+constexpr const char* kVersion = "1.2.0";
 constexpr std::uintmax_t kMaxFileBytes = 2 * 1024 * 1024;
 
 enum class Severity { kLow = 0, kMedium = 1, kHigh = 2, kCritical = 3 };
@@ -64,6 +66,10 @@ struct Rule {
     std::string message_ar;
     std::string remediation_en;
     std::string remediation_ar;
+    // Optional custom regex; empty means the default call-site pattern
+    // "\b<id>\s*\(". Used by printf-format, which must only fire when the
+    // format argument is not a string literal.
+    std::string pattern{};
 };
 
 const std::vector<Rule>& Rules() {
@@ -108,15 +114,74 @@ const std::vector<Rule>& Rules() {
          "الدالة scanf مع %s دون عرض حقل قد تتجاوز المخزن.",
          "Add a field width (e.g. %63s for char[64]) or read with std::getline and parse.",
          "أضف عرض حقل مثل %63s أو اقرأ بـ std::getline ثم حلل."},
+        {"alloca", Severity::kMedium, "CWE-770",
+         "alloca allocates on the stack with no size limit; a large or attacker-controlled size can overflow the stack.",
+         "الدالة alloca تخصص على المكدس دون حد للحجم، وحجم كبير أو يتحكم به المهاجم قد يتجاوز المكدس.",
+         "Use std::vector or std::unique_ptr for runtime-sized buffers, with a checked maximum size.",
+         "استخدم std::vector أو std::unique_ptr للمخازن ذات الحجم المتغير مع حد أقصى متحقق منه."},
+        {"rand", Severity::kLow, "CWE-338",
+         "rand is a weak, predictable PRNG; it must never generate tokens, session IDs, or other security values. Review whether this use is security-sensitive.",
+         "الدالة rand مولد عشوائي ضعيف وقابل للتنبؤ، ولا يجب أن تولد رموزًا أو معرفات جلسات أو أي قيم أمنية. راجع ما إذا كان هذا الاستخدام حساسًا أمنيًا.",
+         "For security values use std::random_device or the OS CSPRNG (e.g. getrandom/BCryptGenRandom); std::mt19937 is only for non-security simulation.",
+         "للقيم الأمنية استخدم std::random_device أو مولد نظام التشغيل الآمن، أما std::mt19937 فهو للمحاكاة غير الأمنية فقط."},
+        {"srand", Severity::kLow, "CWE-338",
+         "srand seeds the weak rand PRNG, often with a guessable value such as the current time. Review whether anything security-sensitive depends on it.",
+         "الدالة srand تزرع مولد rand الضعيف غالبًا بقيمة قابلة للتخمين مثل الوقت الحالي. راجع ما إذا كان شيء حساس أمنيًا يعتمد عليها.",
+         "Remove srand/rand from security paths; use std::random_device or the OS CSPRNG for security values.",
+         "أزل srand/rand من المسارات الأمنية واستخدم std::random_device أو مولد نظام التشغيل الآمن للقيم الأمنية."},
+        {"mktemp", Severity::kHigh, "CWE-377",
+         "mktemp only invents a temporary filename; an attacker can pre-create or symlink that path before the file is opened (race condition).",
+         "الدالة mktemp تخترع اسم ملف مؤقت فقط، ويمكن للمهاجم إنشاء المسار أو ربطه رمزيًا قبل فتح الملف (حالة سباق).",
+         "Use mkstemp (POSIX) which creates and opens the file atomically, or std::filesystem with exclusive creation.",
+         "استخدم mkstemp التي تنشئ الملف وتفتحه ذريًا، أو std::filesystem بإنشاء حصري."},
+        {"tmpnam", Severity::kHigh, "CWE-377",
+         "tmpnam only invents a temporary filename; an attacker can pre-create or symlink that path before the file is opened (race condition).",
+         "الدالة tmpnam تخترع اسم ملف مؤقت فقط، ويمكن للمهاجم إنشاء المسار أو ربطه رمزيًا قبل فتح الملف (حالة سباق).",
+         "Use mkstemp (POSIX) which creates and opens the file atomically, or std::filesystem with exclusive creation.",
+         "استخدم mkstemp التي تنشئ الملف وتفتحه ذريًا، أو std::filesystem بإنشاء حصري."},
+        {"printf-format", Severity::kHigh, "CWE-134",
+         "printf is called with a non-literal format argument; if input controls that string, format specifiers can read or write memory. Review where the format comes from.",
+         "تُستدعى printf بوسيط تنسيق غير حرفي، وإذا تحكمت المدخلات في تلك السلسلة فقد تقرأ محددات التنسيق الذاكرة أو تكتب فيها. راجع مصدر سلسلة التنسيق.",
+         "Use a literal format: printf(\"%s\", value) instead of printf(value).",
+         "استخدم تنسيقًا حرفيًا مثل printf(\"%s\", value) بدلًا من تمرير القيمة نفسها كتنسيق.",
+         "\\bprintf\\s*\\(\\s*[A-Za-z_]"},
     };
     return rules;
 }
+
+bool IsKnownRule(const std::string& id) {
+    for (const Rule& rule : Rules()) {
+        if (rule.id == id) return true;
+    }
+    return false;
+}
+
+// User configuration from --config and CLI flags. Empty enabled_only means
+// "all rules"; when non-empty it is a whitelist. disabled always wins.
+struct Config {
+    std::set<std::string> disabled;
+    std::set<std::string> enabled_only;
+    std::map<std::string, Severity> severity_overrides;
+    std::vector<std::string> excludes;
+    bool has_fail_on = false;
+    Severity fail_on = Severity::kLow;
+
+    bool RuleEnabled(const std::string& id) const {
+        if (disabled.count(id)) return false;
+        return enabled_only.empty() || enabled_only.count(id) > 0;
+    }
+    Severity EffectiveSeverity(const Rule& rule) const {
+        auto it = severity_overrides.find(rule.id);
+        return it == severity_overrides.end() ? rule.severity : it->second;
+    }
+};
 
 struct Finding {
     std::string file;
     int line = 0;
     int column = 0;
     const Rule* rule = nullptr;
+    Severity severity = Severity::kLow;  // effective severity (config-aware)
     std::string snippet;
 };
 
@@ -170,14 +235,97 @@ std::string HtmlEscape(const std::string& in) {
     return out;
 }
 
-std::string Trim(const std::string& s) {
+std::string TrimWhitespace(const std::string& s) {
     std::size_t b = 0;
     while (b < s.size() && std::isspace(static_cast<unsigned char>(s[b]))) ++b;
     std::size_t e = s.size();
     while (e > b && std::isspace(static_cast<unsigned char>(s[e - 1]))) --e;
-    std::string out = s.substr(b, e - b);
+    return s.substr(b, e - b);
+}
+
+std::string Trim(const std::string& s) {
+    std::string out = TrimWhitespace(s);
     if (out.size() > 160) out = out.substr(0, 157) + "...";
     return out;
+}
+
+// Config file: one key = value per line, '#' comments, blank lines ignored.
+//   disable = rand, srand          (repeatable, comma-separated)
+//   enable  = strcpy, gets         (whitelist; repeatable)
+//   severity.memcpy = high
+//   fail_on = high
+//   exclude = third_party          (repeatable)
+// Unknown keys, rules, or severities are errors, never silently ignored.
+bool LoadConfig(const std::string& path, Config* config, std::string* error) {
+    std::ifstream in(path);
+    if (!in) {
+        *error = "cannot open config file: " + path;
+        return false;
+    }
+    auto split_rules = [&](const std::string& value, std::set<std::string>* out,
+                           const std::string& where) -> bool {
+        std::stringstream ss(value);
+        std::string item;
+        while (std::getline(ss, item, ',')) {
+            item = TrimWhitespace(item);
+            if (item.empty()) continue;
+            if (!IsKnownRule(item)) {
+                *error = where + ": unknown rule '" + item + "' (see --list-rules)";
+                return false;
+            }
+            out->insert(item);
+        }
+        return true;
+    };
+
+    std::string line;
+    int lineno = 0;
+    while (std::getline(in, line)) {
+        ++lineno;
+        std::string where = path + ":" + std::to_string(lineno);
+        std::string text = TrimWhitespace(line.substr(0, line.find('#')));
+        if (text.empty()) continue;
+        std::size_t eq = text.find('=');
+        if (eq == std::string::npos) {
+            *error = where + ": expected key = value";
+            return false;
+        }
+        std::string key = TrimWhitespace(text.substr(0, eq));
+        std::string value = TrimWhitespace(text.substr(eq + 1));
+        if (key == "disable") {
+            if (!split_rules(value, &config->disabled, where)) return false;
+        } else if (key == "enable") {
+            if (!split_rules(value, &config->enabled_only, where)) return false;
+        } else if (key == "fail_on" || key == "fail-on") {
+            if (!ParseSeverity(value, &config->fail_on)) {
+                *error = where + ": unknown severity '" + value + "'";
+                return false;
+            }
+            config->has_fail_on = true;
+        } else if (key == "exclude") {
+            if (value.empty()) {
+                *error = where + ": exclude needs a substring";
+                return false;
+            }
+            config->excludes.push_back(value);
+        } else if (key.rfind("severity.", 0) == 0) {
+            std::string id = key.substr(9);
+            Severity sev;
+            if (!IsKnownRule(id)) {
+                *error = where + ": unknown rule '" + id + "' (see --list-rules)";
+                return false;
+            }
+            if (!ParseSeverity(value, &sev)) {
+                *error = where + ": unknown severity '" + value + "'";
+                return false;
+            }
+            config->severity_overrides[id] = sev;
+        } else {
+            *error = where + ": unknown key '" + key + "'";
+            return false;
+        }
+    }
+    return true;
 }
 
 // Blank out comments, string literals and char literals while preserving
@@ -252,7 +400,28 @@ bool IsExcludedDir(const std::string& name) {
     return std::find(dirs.begin(), dirs.end(), name) != dirs.end();
 }
 
-void ScanFile(const fs::path& path, std::vector<Finding>* findings, ScanStats* stats) {
+// For printf-format: the identifier starting the first argument, read from
+// the stripped line (string literals are blank, so printf("...") yields "").
+std::string FirstArgIdentifier(const std::string& line, std::size_t col) {
+    std::size_t open = line.find('(', col);
+    if (open == std::string::npos) return "";
+    std::size_t i = open + 1;
+    while (i < line.size() && std::isspace(static_cast<unsigned char>(line[i]))) ++i;
+    std::size_t start = i;
+    while (i < line.size() &&
+           (std::isalnum(static_cast<unsigned char>(line[i])) || line[i] == '_')) ++i;
+    return line.substr(start, i - start);
+}
+
+bool IsTypeKeyword(const std::string& word) {
+    static const std::array<const char*, 12> words = {
+        "const", "char", "void", "unsigned", "signed", "struct",
+        "enum", "long", "short", "int", "float", "double"};
+    return std::find(words.begin(), words.end(), word) != words.end();
+}
+
+void ScanFile(const fs::path& path, std::vector<Finding>* findings, ScanStats* stats,
+              const Config& config) {
     std::error_code ec;
     std::uintmax_t size = fs::file_size(path, ec);
     if (ec || size > kMaxFileBytes) { ++stats->files_skipped; return; }
@@ -288,10 +457,11 @@ void ScanFile(const fs::path& path, std::vector<Finding>* findings, ScanStats* s
     }
 
     for (const Rule& rule : Rules()) {
+        if (!config.RuleEnabled(rule.id)) continue;
         // Word-boundary call site: strcpy( — never matches inside
         // <filesystem>, strcpy_s, my_strcpy, or a pattern table string
         // (strings are already blanked).
-        std::regex re("\\b" + rule.id + "\\s*\\(");
+        std::regex re(rule.pattern.empty() ? "\\b" + rule.id + "\\s*\\(" : rule.pattern);
         for (std::size_t ln = 0; ln < strip_lines.size(); ++ln) {
             const std::string& line = strip_lines[ln];
             auto begin = std::sregex_iterator(line.begin(), line.end(), re);
@@ -300,12 +470,17 @@ void ScanFile(const fs::path& path, std::vector<Finding>* findings, ScanStats* s
                 // Member call (obj.system() is not the C library function.
                 if (col > 0 && line[col - 1] == '.') continue;
                 if (col > 1 && line[col - 2] == '-' && line[col - 1] == '>') continue;
+                // A declaration such as int printf(const char*, ...);
+                // is not a call with a variable format.
+                if (rule.id == "printf-format" &&
+                    IsTypeKeyword(FirstArgIdentifier(line, col))) continue;
                 if (IsSuppressed(orig_lines[ln], rule.id)) continue;
                 Finding f;
                 f.file = path.string();
                 f.line = static_cast<int>(ln) + 1;
                 f.column = static_cast<int>(col) + 1;
                 f.rule = &rule;
+                f.severity = config.EffectiveSeverity(rule);
                 f.snippet = Trim(orig_lines[ln]);
                 findings->push_back(f);
             }
@@ -323,8 +498,36 @@ bool PathMatchesExclude(const fs::path& p, const std::vector<std::string>& exclu
 
 std::array<std::size_t, 4> CountBySeverity(const std::vector<Finding>& findings) {
     std::array<std::size_t, 4> counts = {0, 0, 0, 0};
-    for (const Finding& f : findings) counts[static_cast<int>(f.rule->severity)]++;
+    for (const Finding& f : findings) counts[static_cast<int>(f.severity)]++;
     return counts;
+}
+
+std::map<std::string, std::size_t> CountByRule(const std::vector<Finding>& findings) {
+    std::map<std::string, std::size_t> counts;
+    for (const Finding& f : findings) counts[f.rule->id]++;
+    return counts;
+}
+
+// Suggested remediation order for management, highest severity first.
+// This is guidance for triage, not a promised SLA.
+struct PriorityStep {
+    Severity severity;
+    const char* action_ar;
+    const char* action_en;
+};
+
+const std::array<PriorityStep, 4>& PrioritySteps() {
+    static const std::array<PriorityStep, 4> steps = {{
+        {Severity::kCritical, "أصلح قبل أي إطلاق، وراجع ما إذا كان الكود يعمل في الإنتاج الآن",
+         "Fix before any release; check whether this code is already in production"},
+        {Severity::kHigh, "أصلح قبل الإطلاق، أو وثّق قبول المخاطرة بموافقة الإدارة",
+         "Fix before release, or document management-approved risk acceptance"},
+        {Severity::kMedium, "جدول الإصلاح في أقرب دورة تطوير قادمة",
+         "Schedule the fix in the next development cycle"},
+        {Severity::kLow, "راجع ضمن التحسين المستمر، وارفع الأولوية فورًا إذا كان الاستخدام أمنيًا (مثل توليد الرموز)",
+         "Review as continuous improvement; escalate at once if the use is security-sensitive (e.g. token generation)"},
+    }};
+    return steps;
 }
 
 // ---------- reports ----------
@@ -340,7 +543,7 @@ std::string TextReport(const std::vector<Finding>& findings, const ScanStats& st
     out << "Files scanned / ملفات مفحوصة: " << stats.files_scanned
         << "  Skipped / متخطاة: " << stats.files_skipped << "\n\n";
     for (const Finding& f : findings) {
-        out << "[" << SeverityName(f.rule->severity) << "] " << f.rule->id
+        out << "[" << SeverityName(f.severity) << "] " << f.rule->id
             << " (" << f.rule->cwe << ") " << f.file << ":" << f.line << ":" << f.column << "\n";
         out << "    " << f.snippet << "\n";
         out << "    " << f.rule->message_en << "\n";
@@ -350,6 +553,25 @@ std::string TextReport(const std::vector<Finding>& findings, const ScanStats& st
     out << "Findings / النتائج: " << findings.size()
         << " (critical/حرجة " << counts[3] << ", high/عالية " << counts[2]
         << ", medium/متوسطة " << counts[1] << ", low/منخفضة " << counts[0] << ")\n";
+    if (!findings.empty()) {
+        out << "Remediation priority / أولوية المعالجة:";
+        bool first = true;
+        for (const PriorityStep& step : PrioritySteps()) {
+            std::size_t n = counts[static_cast<int>(step.severity)];
+            if (n == 0) continue;
+            out << (first ? " " : " -> ") << SeverityName(step.severity) << "/"
+                << SeverityArabic(step.severity) << " (" << n << ")";
+            first = false;
+        }
+        out << "\n";
+        out << "By rule / حسب القاعدة:";
+        bool first_rule = true;
+        for (const auto& [id, n] : CountByRule(findings)) {
+            out << (first_rule ? " " : ", ") << id << " x" << n;
+            first_rule = false;
+        }
+        out << "\n";
+    }
     out << "Scan time / زمن الفحص: " << stats.duration_ms << " ms\n";
     return out.str();
 }
@@ -367,12 +589,19 @@ std::string JsonReport(const std::vector<Finding>& findings, const ScanStats& st
     out << "  \"summary\": {\"total\": " << findings.size()
         << ", \"critical\": " << counts[3] << ", \"high\": " << counts[2]
         << ", \"medium\": " << counts[1] << ", \"low\": " << counts[0] << "},\n";
+    out << "  \"by_rule\": {";
+    bool first_rule = true;
+    for (const auto& [id, n] : CountByRule(findings)) {
+        out << (first_rule ? "" : ", ") << "\"" << JsonEscape(id) << "\": " << n;
+        first_rule = false;
+    }
+    out << "},\n";
     out << "  \"findings\": [";
     for (std::size_t i = 0; i < findings.size(); ++i) {
         const Finding& f = findings[i];
         out << (i ? "," : "") << "\n    {\n";
         out << "      \"rule\": \"" << JsonEscape(f.rule->id) << "\",\n";
-        out << "      \"severity\": \"" << SeverityName(f.rule->severity) << "\",\n";
+        out << "      \"severity\": \"" << SeverityName(f.severity) << "\",\n";
         out << "      \"cwe\": \"" << JsonEscape(f.rule->cwe) << "\",\n";
         out << "      \"file\": \"" << JsonEscape(f.file) << "\",\n";
         out << "      \"line\": " << f.line << ",\n";
@@ -437,12 +666,60 @@ std::string HtmlReport(const std::vector<Finding>& findings, const ScanStats& st
     out << "<div class=\"card\"><b class=\"low\">" << counts[0] << "</b>منخفضة<br>Low</div>";
     out << "</div>\n";
 
-    out << "<h2>التفاصيل | Findings</h2>\n<table>\n<tr><th>الخطورة<br>Severity</th>"
+    if (!findings.empty()) {
+        out << "<h2>أولوية المعالجة | Remediation priority</h2>\n";
+        out << "<p>ترتيب مقترح للفرز واتخاذ القرار، وليس التزامًا بمهلة زمنية. "
+               "ابدأ من الأعلى، ولا تؤجل الحرجة والعالية إلى ما بعد الإطلاق.</p>\n";
+        out << "<table>\n<tr><th>الأولوية<br>Priority</th><th>الخطورة<br>Severity</th>"
+               "<th>العدد<br>Count</th><th>الإجراء المقترح<br>Suggested action</th></tr>\n";
+        int priority = 0;
+        for (const PriorityStep& step : PrioritySteps()) {
+            std::size_t n = counts[static_cast<int>(step.severity)];
+            if (n == 0) continue;
+            ++priority;
+            out << "<tr><td>" << priority << "</td><td class=\""
+                << SeverityName(step.severity) << "\">" << SeverityArabic(step.severity)
+                << "<br>" << SeverityName(step.severity) << "</td><td>" << n
+                << "</td><td>" << step.action_ar << "<br><span class=\"en\">"
+                << step.action_en << "</span></td></tr>\n";
+        }
+        out << "</table>\n";
+
+        // Most frequent rules first, so repeated patterns are visible as
+        // one engineering habit to fix, not scattered line items.
+        std::map<std::string, std::size_t> rule_counts = CountByRule(findings);
+        std::vector<std::pair<std::string, std::size_t>> by_rule(
+            rule_counts.begin(), rule_counts.end());
+        std::sort(by_rule.begin(), by_rule.end(),
+                  [](const auto& a, const auto& b) {
+                      if (a.second != b.second) return a.second > b.second;
+                      return a.first < b.first;
+                  });
+        out << "<h2>أكثر القواعد تكرارًا | Most frequent rules</h2>\n<p>";
+        bool first_rule = true;
+        for (const auto& [id, n] : by_rule) {
+            out << (first_rule ? "" : " · ") << "<code>" << HtmlEscape(id)
+                << "</code> ×" << n;
+            first_rule = false;
+        }
+        out << "</p>\n";
+    }
+
+    // Executives read top-down: worst findings first in the HTML table.
+    std::vector<Finding> sorted = findings;
+    std::sort(sorted.begin(), sorted.end(), [](const Finding& a, const Finding& b) {
+        if (a.severity != b.severity) return a.severity > b.severity;
+        if (a.file != b.file) return a.file < b.file;
+        if (a.line != b.line) return a.line < b.line;
+        return a.column < b.column;
+    });
+
+    out << "<h2>التفاصيل (مرتبة حسب الخطورة) | Findings (by severity)</h2>\n<table>\n<tr><th>الخطورة<br>Severity</th>"
            "<th>القاعدة<br>Rule</th><th>الموضع<br>Location</th><th>الكود<br>Snippet</th>"
            "<th>التفسير والإصلاح<br>Why &amp; fix</th></tr>\n";
-    for (const Finding& f : findings) {
-        out << "<tr><td class=\"" << SeverityName(f.rule->severity) << "\">"
-            << SeverityArabic(f.rule->severity) << "<br>" << SeverityName(f.rule->severity) << "</td>";
+    for (const Finding& f : sorted) {
+        out << "<tr><td class=\"" << SeverityName(f.severity) << "\">"
+            << SeverityArabic(f.severity) << "<br>" << SeverityName(f.severity) << "</td>";
         out << "<td><code>" << HtmlEscape(f.rule->id) << "</code><br>" << HtmlEscape(f.rule->cwe) << "</td>";
         out << "<td><code>" << HtmlEscape(f.file) << ":" << f.line << ":" << f.column << "</code></td>";
         out << "<td><code>" << HtmlEscape(f.snippet) << "</code></td>";
@@ -480,12 +757,24 @@ void PrintUsage() {
         << "  --output <path>        Write the report to a file instead of stdout\n"
         << "  --fail-on <severity>   low | medium | high | critical (default: low)\n"
         << "  --exclude <substring>  Skip paths containing this substring (repeatable)\n"
+        << "  --config <path>        Config file: disable/enable rules, severity.<rule>,\n"
+        << "                         fail_on, exclude (see san3.example.conf)\n"
+        << "  --disable-rule <id>    Disable one rule (repeatable; see --list-rules)\n"
+        << "  --list-rules           Print all rules with severity and CWE, then exit\n"
         << "  --version              Print version\n"
         << "  --help                 Print this help\n\n"
         << "Exit codes: 0 = clean or below --fail-on threshold\n"
         << "            1 = findings at or above the threshold\n"
         << "            2 = usage or I/O error\n"
         << "Suppress a line with a trailing comment: // san3: ignore [rule]\n";
+}
+
+void PrintRules() {
+    std::cout << "San3 Insani SAST " << kVersion << " — " << Rules().size() << " rules\n";
+    for (const Rule& rule : Rules()) {
+        std::cout << rule.id << "\t" << SeverityName(rule.severity) << "\t"
+                  << rule.cwe << "\t" << rule.message_en << "\n";
+    }
 }
 
 }  // namespace
@@ -495,7 +784,10 @@ int main(int argc, char* argv[]) {
     std::string format = "text";
     std::string output;
     Severity fail_on = Severity::kLow;
+    bool fail_on_from_cli = false;
     std::vector<std::string> excludes;
+    std::string config_path;
+    Config config;
     bool target_set = false;
 
     for (int i = 1; i < argc; ++i) {
@@ -513,6 +805,21 @@ int main(int argc, char* argv[]) {
         } else if (arg == "--version") {
             std::cout << "san3-insani-sast " << kVersion << "\n";
             return 0;
+        } else if (arg == "--list-rules") {
+            PrintRules();
+            return 0;
+        } else if (arg == "--config") {
+            const char* v = need_value("--config");
+            if (!v) return 2;
+            config_path = v;
+        } else if (arg == "--disable-rule") {
+            const char* v = need_value("--disable-rule");
+            if (!v) return 2;
+            if (!IsKnownRule(v)) {
+                std::cerr << "error: unknown rule '" << v << "' (see --list-rules)\n";
+                return 2;
+            }
+            config.disabled.insert(v);
         } else if (arg == "--format") {
             const char* v = need_value("--format");
             if (!v) return 2;
@@ -532,6 +839,7 @@ int main(int argc, char* argv[]) {
                 std::cerr << "error: unknown --fail-on severity '" << v << "'\n";
                 return 2;
             }
+            fail_on_from_cli = true;
         } else if (arg == "--exclude") {
             const char* v = need_value("--exclude");
             if (!v) return 2;
@@ -551,6 +859,17 @@ int main(int argc, char* argv[]) {
     if (format == "both" && output.empty()) {
         std::cerr << "error: --format both requires --output <prefix>\n";
         return 2;
+    }
+
+    if (!config_path.empty()) {
+        std::string error;
+        if (!LoadConfig(config_path, &config, &error)) {
+            std::cerr << "error: " << error << "\n";
+            return 2;
+        }
+        // CLI --fail-on wins over the config file; excludes accumulate.
+        if (!fail_on_from_cli && config.has_fail_on) fail_on = config.fail_on;
+        excludes.insert(excludes.end(), config.excludes.begin(), config.excludes.end());
     }
 
     std::error_code ec;
@@ -578,10 +897,10 @@ int main(int argc, char* argv[]) {
             if (!it->is_regular_file(ec)) continue;
             if (!HasSourceExtension(p)) continue;
             if (PathMatchesExclude(p, excludes)) { ++stats.files_skipped; continue; }
-            ScanFile(p, &findings, &stats);
+            ScanFile(p, &findings, &stats, config);
         }
     } else if (fs::is_regular_file(target)) {
-        ScanFile(target, &findings, &stats);
+        ScanFile(target, &findings, &stats, config);
     } else {
         std::cerr << "error: target is not a file or directory: " << target << "\n";
         return 2;
@@ -617,7 +936,7 @@ int main(int argc, char* argv[]) {
     }
 
     for (const Finding& f : findings) {
-        if (f.rule->severity >= fail_on) return 1;
+        if (f.severity >= fail_on) return 1;
     }
     return 0;
 }

@@ -4,7 +4,9 @@
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <random>
 #include <string>
+#include <vector>
 
 namespace safe_examples {
 
@@ -30,6 +32,23 @@ const char* Describe() {
 
 bool ReportExists(const std::filesystem::path& path) {
     return std::filesystem::exists(path);
+}
+
+std::vector<char> HeapBuffer(std::size_t length) {
+    return std::vector<char>(length);  // heap, sized and owned
+}
+
+unsigned int SecureValue() {
+    std::random_device device;  // OS-backed randomness
+    return device();
+}
+
+void PrintUserText(const char* input) {
+    std::printf("%s\n", input);  // literal format, input is data
+}
+
+std::filesystem::path TempDir() {
+    return std::filesystem::temp_directory_path();  // no invented filename race
 }
 
 }  // namespace safe_examples
