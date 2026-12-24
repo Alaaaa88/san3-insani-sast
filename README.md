@@ -1,4 +1,4 @@
-# San3 Insani (صنع إنساني) — SAST Engine
+# San3 Insani — SAST Engine
 
 > A native C++ static application security testing (SAST) engine with
 > **Arabic-first executive reporting**, built for Saudi engineering teams
